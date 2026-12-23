@@ -27,7 +27,7 @@ Para encerrar, pressione `Ctrl+C`. O projeto também aceita `DISCORD_TOKEN` como
 
 ## Publicar no GitHub e na Discloud
 
-1. Crie um repositório no GitHub e envie os arquivos do projeto, incluindo os três arquivos MP3. Não envie `.env`, ambientes virtuais ou tokens.
+1. Crie um repositório no GitHub e envie os arquivos do projeto, incluindo os quatro arquivos MP3. Não envie `.env`, ambientes virtuais ou tokens.
 2. No [painel da Discloud](https://discloud.com/dashboard/github), conecte a conta GitHub e permita o acesso ao repositório.
 3. Em **Aplicações > Upload**, escolha **GitHub**, selecione o repositório e a branch.
 4. Nas variáveis de ambiente do upload, adicione `DISCORD_TOKEN` com o token do bot e conclua o deploy.
@@ -44,4 +44,4 @@ Entre em um canal de voz antes de usar os comandos de áudio.
 - `/next`: adiciona uma música à fila.
 - `/stop`: para a música e limpa a fila.
 - `/leave`: desconecta o bot.
-- `/dudu`, `/hazel`, `/renan`: tocam os áudios locais.
+- `/brunin`, `/dudu`, `/hazel`, `/renan`: tocam os áudios locais.

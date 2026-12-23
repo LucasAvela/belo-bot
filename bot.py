@@ -138,6 +138,68 @@ async def play_query_now(voice_client: discord.VoiceClient, query: str):
     return data
 
 
+async def play_local_audio(interaction: discord.Interaction, filename: str, command: str):
+    await interaction.response.defer()
+
+    if not interaction.user.voice or not interaction.user.voice.channel:
+        await interaction.followup.send("Você precisa estar em um canal de voz.")
+        return
+
+    if not voice_backend_available():
+        await interaction.followup.send(
+            "Dependência de voz ausente. Instale requirements.txt e reinicie o bot."
+        )
+        return
+
+    ffmpeg_executable = get_ffmpeg_executable()
+    if not ffmpeg_executable:
+        await interaction.followup.send(
+            "FFmpeg não encontrado. Instale o FFmpeg no sistema ou mantenha o pacote imageio-ffmpeg instalado na venv."
+        )
+        return
+
+    clear_music_queue(interaction.guild.id)
+
+    audio_path = os.path.join(os.path.dirname(__file__), filename)
+    if not os.path.exists(audio_path):
+        await interaction.followup.send(f"Arquivo de áudio `{filename}` não encontrado.")
+        return
+
+    channel = interaction.user.voice.channel
+    voice_client = interaction.guild.voice_client
+
+    if voice_client is None:
+        try:
+            voice_client = await channel.connect()
+        except RuntimeError as e:
+            if is_missing_voice_dependency_error(e):
+                await interaction.followup.send(
+                    "Dependência de voz ausente. Instale requirements.txt e reinicie o bot."
+                )
+                return
+            raise
+    elif voice_client.channel != channel:
+        await voice_client.move_to(channel)
+
+    if voice_client.is_playing():
+        voice_client.stop()
+
+    source = discord.FFmpegPCMAudio(audio_path, executable=ffmpeg_executable)
+
+    def after_local_audio(error: Exception | None):
+        if error:
+            print(f"Erro no /{command}: {error}")
+        if (
+            voice_client.is_connected()
+            and not voice_client.is_playing()
+            and not voice_client.is_paused()
+        ):
+            asyncio.run_coroutine_threadsafe(voice_client.disconnect(), bot.loop)
+
+    voice_client.play(source, after=after_local_audio)
+    await interaction.followup.send(f"▶️ Tocando {filename}")
+
+
 @bot.event
 async def on_ready():
     await bot.tree.sync()
@@ -317,178 +379,22 @@ async def next_track(interaction: discord.Interaction, query: str):
 
 @bot.tree.command(name="renan", description="Mostrar a copypasta do Renan")
 async def renan(interaction: discord.Interaction):
-    await interaction.response.defer()
+    await play_local_audio(interaction, "quatromilhoras.mp3", "renan")
 
-    if not interaction.user.voice or not interaction.user.voice.channel:
-        await interaction.followup.send("Você precisa estar em um canal de voz.")
-        return
-
-    if not voice_backend_available():
-        await interaction.followup.send(
-            "Dependência de voz ausente. Instale requirements.txt e reinicie o bot."
-        )
-        return
-
-    ffmpeg_executable = get_ffmpeg_executable()
-    if not ffmpeg_executable:
-        await interaction.followup.send(
-            "FFmpeg não encontrado. Instale o FFmpeg no sistema ou mantenha o pacote imageio-ffmpeg instalado na venv."
-        )
-        return
-
-    clear_music_queue(interaction.guild.id)
-
-    audio_path = os.path.join(os.path.dirname(__file__), "quatromilhoras.mp3")
-    if not os.path.exists(audio_path):
-        await interaction.followup.send("Arquivo de áudio `quatromilhoras.mp3` não encontrado.")
-        return
-
-    channel = interaction.user.voice.channel
-    voice_client = interaction.guild.voice_client
-
-    if voice_client is None:
-        try:
-            voice_client = await channel.connect()
-        except RuntimeError as e:
-            if is_missing_voice_dependency_error(e):
-                await interaction.followup.send(
-                    "Dependência de voz ausente. Instale requirements.txt e reinicie o bot."
-                )
-                return
-            raise
-    elif voice_client.channel != channel:
-        await voice_client.move_to(channel)
-
-    if voice_client.is_playing():
-        voice_client.stop()
-
-    source = discord.FFmpegPCMAudio(audio_path, executable=ffmpeg_executable)
-
-    def after_dudu(error: Exception | None):
-        if error:
-            print(f"Erro no /dudu: {error}")
-        if voice_client.is_connected():
-            asyncio.run_coroutine_threadsafe(voice_client.disconnect(), bot.loop)
-
-    voice_client.play(source, after=after_dudu)
-    await interaction.followup.send("▶️ Tocando quatromilhoras.mp3")
 
 @bot.tree.command(name="dudu", description="Entra na call, toca kademeulink.mp3 e sai")
 async def dudu(interaction: discord.Interaction):
-    await interaction.response.defer()
-
-    if not interaction.user.voice or not interaction.user.voice.channel:
-        await interaction.followup.send("Você precisa estar em um canal de voz.")
-        return
-
-    if not voice_backend_available():
-        await interaction.followup.send(
-            "Dependência de voz ausente. Instale requirements.txt e reinicie o bot."
-        )
-        return
-
-    ffmpeg_executable = get_ffmpeg_executable()
-    if not ffmpeg_executable:
-        await interaction.followup.send(
-            "FFmpeg não encontrado. Instale o FFmpeg no sistema ou mantenha o pacote imageio-ffmpeg instalado na venv."
-        )
-        return
-
-    clear_music_queue(interaction.guild.id)
-
-    audio_path = os.path.join(os.path.dirname(__file__), "kademeulink.mp3")
-    if not os.path.exists(audio_path):
-        await interaction.followup.send("Arquivo de áudio `kademeulink.mp3` não encontrado.")
-        return
-
-    channel = interaction.user.voice.channel
-    voice_client = interaction.guild.voice_client
-
-    if voice_client is None:
-        try:
-            voice_client = await channel.connect()
-        except RuntimeError as e:
-            if is_missing_voice_dependency_error(e):
-                await interaction.followup.send(
-                    "Dependência de voz ausente. Instale requirements.txt e reinicie o bot."
-                )
-                return
-            raise
-    elif voice_client.channel != channel:
-        await voice_client.move_to(channel)
-
-    if voice_client.is_playing():
-        voice_client.stop()
-
-    source = discord.FFmpegPCMAudio(audio_path, executable=ffmpeg_executable)
-
-    def after_dudu(error: Exception | None):
-        if error:
-            print(f"Erro no /dudu: {error}")
-        if voice_client.is_connected():
-            asyncio.run_coroutine_threadsafe(voice_client.disconnect(), bot.loop)
-
-    voice_client.play(source, after=after_dudu)
-    await interaction.followup.send("▶️ Tocando kademeulink.mp3")
+    await play_local_audio(interaction, "kademeulink.mp3", "dudu")
 
 
 @bot.tree.command(name="hazel", description="Entra na call, toca ocarapaciente.mp3 e sai")
 async def hazel(interaction: discord.Interaction):
-    await interaction.response.defer()
+    await play_local_audio(interaction, "ocarapaciente.mp3", "hazel")
 
-    if not interaction.user.voice or not interaction.user.voice.channel:
-        await interaction.followup.send("Você precisa estar em um canal de voz.")
-        return
 
-    if not voice_backend_available():
-        await interaction.followup.send(
-            "Dependência de voz ausente. Instale requirements.txt e reinicie o bot."
-        )
-        return
-
-    ffmpeg_executable = get_ffmpeg_executable()
-    if not ffmpeg_executable:
-        await interaction.followup.send(
-            "FFmpeg não encontrado. Instale o FFmpeg no sistema ou mantenha o pacote imageio-ffmpeg instalado na venv."
-        )
-        return
-
-    clear_music_queue(interaction.guild.id)
-
-    audio_path = os.path.join(os.path.dirname(__file__), "ocarapaciente.mp3")
-    if not os.path.exists(audio_path):
-        await interaction.followup.send("Arquivo de áudio `ocarapaciente.mp3` não encontrado.")
-        return
-
-    channel = interaction.user.voice.channel
-    voice_client = interaction.guild.voice_client
-
-    if voice_client is None:
-        try:
-            voice_client = await channel.connect()
-        except RuntimeError as e:
-            if is_missing_voice_dependency_error(e):
-                await interaction.followup.send(
-                    "Dependência de voz ausente. Instale requirements.txt e reinicie o bot."
-                )
-                return
-            raise
-    elif voice_client.channel != channel:
-        await voice_client.move_to(channel)
-
-    if voice_client.is_playing():
-        voice_client.stop()
-
-    source = discord.FFmpegPCMAudio(audio_path, executable=ffmpeg_executable)
-
-    def after_hazel(error: Exception | None):
-        if error:
-            print(f"Erro no /hazel: {error}")
-        if voice_client.is_connected():
-            asyncio.run_coroutine_threadsafe(voice_client.disconnect(), bot.loop)
-
-    voice_client.play(source, after=after_hazel)
-    await interaction.followup.send("▶️ Tocando ocarapaciente.mp3")
+@bot.tree.command(name="brunin", description="Entra na call, toca bruninonline.mp3 e sai")
+async def brunin(interaction: discord.Interaction):
+    await play_local_audio(interaction, "bruninonline.mp3", "brunin")
 
 
 def main():
