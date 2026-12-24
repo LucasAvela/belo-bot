@@ -3,8 +3,13 @@ from discord.ext import commands
 from discord import app_commands
 import yt_dlp
 import asyncio
+import base64
+import binascii
 import importlib.util
+import io
 import os
+import re
+import shlex
 import shutil
 
 import imageio_ffmpeg
@@ -13,12 +18,15 @@ from dotenv import load_dotenv
 intents = discord.Intents.default()
 bot = commands.Bot(command_prefix="!", intents=intents)
 
+load_dotenv(os.path.join(os.path.dirname(__file__), ".env"))
+
 ytdl_format_options = {
     "format": "bestaudio/best",
     "noplaylist": True,
     "quiet": True,
     "no_warnings": True,
     "default_search": "auto",
+    "no_color": True,
 }
 
 ffmpeg_options = {
@@ -26,9 +34,69 @@ ffmpeg_options = {
     "options": "-vn",
 }
 
-ytdl = yt_dlp.YoutubeDL(ytdl_format_options)
 DEFAULT_VOLUME = 0.2
 music_queues: dict[int, list[dict[str, str]]] = {}
+
+
+class YouTubeConfigurationError(RuntimeError):
+    pass
+
+
+class YouTubeAuthenticationError(RuntimeError):
+    pass
+
+
+def get_ytdl_options() -> dict:
+    options = ytdl_format_options.copy()
+    cookies_b64 = os.getenv("YOUTUBE_COOKIES_B64", "").strip()
+    cookie_file = os.getenv("YOUTUBE_COOKIES", "").strip()
+    if not cookies_b64 and not cookie_file:
+        return options
+
+    if cookies_b64:
+        try:
+            cookies_text = base64.b64decode("".join(cookies_b64.split()), validate=True).decode("utf-8-sig")
+        except (binascii.Error, ValueError) as error:
+            raise YouTubeConfigurationError(
+                "YOUTUBE_COOKIES_B64 inválido. Configure o Base64 de um arquivo de cookies Netscape em UTF-8."
+            ) from error
+    else:
+        try:
+            with open(cookie_file, encoding="utf-8-sig") as file:
+                cookies_text = file.read()
+        except (OSError, UnicodeError) as error:
+            raise YouTubeConfigurationError(
+                "Não foi possível ler YOUTUBE_COOKIES. Verifique se o caminho aponta para um arquivo Netscape em UTF-8."
+            ) from error
+
+    entries = 0
+    for line in cookies_text.splitlines():
+        if line.startswith("#HttpOnly_"):
+            line = line[len("#HttpOnly_"):]
+        elif line.startswith("#") or not line.strip():
+            continue
+        fields = line.split("\t")
+        if len(fields) != 7 or (fields[4] and not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", fields[4])):
+            raise YouTubeConfigurationError(
+                "Cookies inválidos. Exporte os cookies do YouTube no formato Netscape (não JSON)."
+            )
+        entries += 1
+
+    if not entries:
+        raise YouTubeConfigurationError("O arquivo de cookies está vazio. Exporte os cookies do YouTube.")
+
+    options["cookiefile"] = io.StringIO(cookies_text)
+    return options
+
+
+def is_youtube_authentication_error(error: yt_dlp.utils.DownloadError) -> bool:
+    message = str(error).lower()
+    return (
+        "sign in to confirm" in message
+        or ("confirm you" in message and "not a bot" in message)
+        or "use --cookies-from-browser or --cookies" in message
+        or "login required" in message
+    )
 
 
 def voice_backend_available() -> bool:
@@ -71,28 +139,72 @@ def clear_music_queue(guild_id: int):
     music_queues.pop(guild_id, None)
 
 
+def get_ffmpeg_before_options(data: dict[str, str]) -> str:
+    options = ffmpeg_options["before_options"]
+    for name in ("headers", "cookies"):
+        if data.get(name):
+            options += f" -{name} {shlex.quote(data[name])}"
+    return options
+
+
 class YTDLSource:
     @staticmethod
     async def from_url(url: str, loop=None):
         loop = loop or asyncio.get_event_loop()
-        data = await loop.run_in_executor(
-            None, lambda: ytdl.extract_info(url, download=False)
-        )
+        try:
+            data = await loop.run_in_executor(None, lambda: YTDLSource.extract(url))
+        except yt_dlp.utils.DownloadError as error:
+            if not is_youtube_authentication_error(error):
+                raise
+            if os.getenv("YOUTUBE_COOKIES_B64", "").strip() or os.getenv("YOUTUBE_COOKIES", "").strip():
+                detail = "Os cookies configurados podem ter expirado ou não funcionar no IP do bot; exporte-os novamente."
+            else:
+                detail = "O administrador precisa configurar YOUTUBE_COOKIES_B64 ou YOUTUBE_COOKIES e reiniciar o bot."
+            raise YouTubeAuthenticationError(
+                f"O YouTube pediu verificação de bot e bloqueou a reprodução. {detail}"
+            ) from error
+        return data
 
-        if "entries" in data:
-            data = data["entries"][0]
+    @staticmethod
+    def extract(url: str) -> dict[str, str]:
+        options = get_ytdl_options()
+        with yt_dlp.YoutubeDL(options) as ydl:
+            try:
+                data = ydl.extract_info(url, download=False)
+            except yt_dlp.cookies.CookieLoadError as error:
+                raise YouTubeConfigurationError(
+                    "Não foi possível carregar os cookies. Exporte novamente no formato Netscape."
+                ) from error
 
-        return {
-            "title": data.get("title", "Desconhecido"),
-            "url": data["url"],
-        }
+            if data and "entries" in data:
+                data = next(iter(data["entries"]), None)
+            if not data or not data.get("url"):
+                raise LookupError("Nenhum resultado reproduzível encontrado.")
+
+            result = {
+                "title": data.get("title", "Desconhecido"),
+                "url": data["url"],
+            }
+            if data["url"].startswith(("http://", "https://")):
+                headers = data.get("http_headers") or {}
+                result["headers"] = "".join(
+                    f"{key}: {value}\r\n" for key, value in headers.items()
+                    if key.lower() != "cookie" and not any(char in str(value) for char in "\r\n")
+                    and not any(char in key for char in "\r\n")
+                )
+                cookies = ydl.cookiejar.get_cookies_for_url(data["url"])
+                result["cookies"] = "".join(
+                    f"{cookie.name}={cookie.value}; path={cookie.path}; domain={cookie.domain};\r\n"
+                    for cookie in cookies
+                )
+            return result
 
 
 def build_audio_source(data: dict[str, str], ffmpeg_executable: str):
     source = discord.FFmpegPCMAudio(
         data["url"],
         executable=ffmpeg_executable,
-        before_options=ffmpeg_options["before_options"],
+        before_options=get_ffmpeg_before_options(data),
         options=ffmpeg_options["options"],
     )
     return discord.PCMVolumeTransformer(source, volume=DEFAULT_VOLUME)
@@ -279,6 +391,8 @@ async def play(interaction: discord.Interaction, query: str):
         await interaction.followup.send(
             "FFmpeg não encontrado para reprodução. Verifique a instalação e reinicie o bot."
         )
+    except (YouTubeAuthenticationError, YouTubeConfigurationError) as e:
+        await interaction.followup.send(str(e))
     except Exception as e:
         await interaction.followup.send(f"Erro ao tocar música: {e}")
 
@@ -337,6 +451,9 @@ async def next_track(interaction: discord.Interaction, query: str):
 
     try:
         data = await YTDLSource.from_url(query, loop=bot.loop)
+    except (YouTubeAuthenticationError, YouTubeConfigurationError) as e:
+        await interaction.followup.send(str(e))
+        return
     except Exception as e:
         await interaction.followup.send(f"Erro ao adicionar na fila: {e}")
         return
@@ -398,7 +515,6 @@ async def brunin(interaction: discord.Interaction):
 
 
 def main():
-    load_dotenv(os.path.join(os.path.dirname(__file__), ".env"))
     token = os.getenv("DISCORD_TOKEN")
     if not token or not token.strip():
         raise RuntimeError("Defina DISCORD_TOKEN no ambiente ou no arquivo .env.")
